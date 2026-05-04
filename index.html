@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Resume Analyzer</title>
+    <!-- Fonts & Icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- PDF.js (v2.16.105 for broad compatibility without ES module restrictions) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    
+    <!-- Mammoth.js for DOCX -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.5.0/mammoth.browser.min.js"></script>
+    
+    <!-- Marked.js for Markdown parsing -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+    <div class="container">
+        <header>
+            <h1>AI Resume Analyzer</h1>
+            <p>Upload your resume, paste a job description, and get instant feedback powered by Gemini AI</p>
+        </header>
+
+        <main>
+            <!-- API Key -->
+            <div class="card settings-card">
+                <div class="input-group">
+                    <label for="api-key">Google Gemini API Key 
+                        <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color: var(--primary); text-decoration: none;">Get one here <i class="fa-solid fa-external-link-alt" style="font-size: 0.75rem;"></i></a>
+                    </label>
+                    <input type="password" id="api-key" placeholder="Enter your Gemini API key (e.g. AIzaSy...)">
+                    <div class="help-text">Your key is used exclusively for queries and is only saved locally in your browser.</div>
+                </div>
+            </div>
+
+            <!-- Main Input Area -->
+            <div class="card grid-2">
+                <!-- Resume Upload -->
+                <div class="input-group">
+                    <label>Your Resume</label>
+                    <div class="upload-zone" id="drop-zone">
+                        <i class="fa-solid fa-file-arrow-up"></i>
+                        <span>Drag & Drop or Click</span>
+                        <div class="help-text">Supports PDF, DOCX, TXT</div>
+                        <input type="file" id="file-input" accept=".pdf,.docx,.txt">
+                    </div>
+                    <!-- File Info Display -->
+                    <div class="file-info" id="file-info">
+                        <i class="fa-solid fa-file-check"></i>
+                        <span id="file-name" style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></span>
+                        <button class="btn" style="padding: 0.3rem; width: auto; margin: 0; background: transparent; color: var(--error); box-shadow: none;" id="clear-file" title="Remove File">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Job Description -->
+                <div class="input-group">
+                    <label for="job-desc">Job Description</label>
+                    <textarea id="job-desc" placeholder="Paste the job description here..."></textarea>
+                </div>
+            </div>
+
+            <!-- Action Area -->
+            <div class="card" style="padding: 1.5rem; text-align: center;">
+                <div id="error-box" class="error-message"></div>
+                <button id="analyze-btn" class="btn">
+                    <span>Analyze Resume against Job Description</span>
+                    <div class="spinner" id="spinner"></div>
+                </button>
+            </div>
+
+            <!-- Results Data -->
+            <div id="result-card" class="card result-card">
+                <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--glass-border); padding-bottom: 1rem; margin-bottom: 1.5rem;">
+                    <h2 style="font-family: 'Outfit', sans-serif; margin: 0;"><i class="fa-solid fa-wand-magic-sparkles" style="color: var(--primary); margin-right: 0.5rem;"></i> Analysis Results</h2>
+                    <div class="status-badge">Completed</div>
+                </div>
+                <div id="result-content" class="markdown-body">
+                    <!-- Markdown injected here -->
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <script>
+        // Set the workerSrc for PDF.js
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+        // Dom Elements
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const fileInfo = document.getElementById('file-info');
+        const fileNameDisplay = document.getElementById('file-name');
+        const clearFileBtn = document.getElementById('clear-file');
+        
+        const apiKeyInput = document.getElementById('api-key');
+        const jobDescInput = document.getElementById('job-desc');
+        const analyzeBtn = document.getElementById('analyze-btn');
+        const spinner = document.getElementById('spinner');
+        const errorBox = document.getElementById('error-box');
+        
+        const resultCard = document.getElementById('result-card');
+        const resultContent = document.getElementById('result-content');
+
+        let currentFile = null;
+        let extractedResumeText = '';
+
+        // Configure marked.js for better markdown rendering
+        marked.setOptions({
+            breaks: true,
+            gfm: true
+        });
+
+        // Try to load API key from localStorage automatically on open
+        const savedKey = localStorage.getItem('gemini_api_key');
+        if (savedKey) {
+            apiKeyInput.value = savedKey;
+        }
+
+        // --- File Upload UI Logic ---
+        
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, preventDefaults, false);
+        });
+
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => dropZone.classList.add('dragover'), false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => dropZone.classList.remove('dragover'), false);
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            const dt = e.dataTransfer;
+            const files = dt.files;
+            if (files.length > 0) {
+                handleFile(files[0]);
+            }
+        });
+
+        fileInput.addEventListener('change', function(e) {
+            if (this.files.length > 0) {
+                handleFile(this.files[0]);
+            }
+        });
+
+        clearFileBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            currentFile = null;
+            extractedResumeText = '';
+            fileInput.value = '';
+            dropZone.style.display = 'flex';
+            fileInfo.style.display = 'none';
+            resultCard.style.display = 'none';
+            errorBox.style.display = 'none';
+        });
+
+        async function handleFile(file) {
+            const ext = file.name.split('.').pop().toLowerCase();
+            const allowedTypes = ['pdf', 'docx', 'txt'];
+            
+            if (!allowedTypes.includes(ext)) {
+                showError("Unsupported file format. Please upload a PDF, DOCX, or TXT file.");
+                return;
+            }
+
+            currentFile = file;
+            dropZone.style.display = 'none';
+            fileInfo.style.display = 'flex';
+            fileNameDisplay.textContent = file.name;
+            errorBox.style.display = 'none';
+
+            // Start Extraction immediately
+            try {
+                analyzeBtn.disabled = true;
+                const originalText = analyzeBtn.querySelector('span').innerText;
+                analyzeBtn.querySelector('span').innerText = 'Extracting document text...';
+                
+                if (ext === 'pdf') {
+                    extractedResumeText = await extractTextFromPDF(file);
+                } else if (ext === 'docx') {
+                    extractedResumeText = await extractTextFromDOCX(file);
+                } else if (ext === 'txt') {
+                    extractedResumeText = await file.text();
+                }
+
+                if (!extractedResumeText || extractedResumeText.trim().length === 0) {
+                    throw new Error("Could not extract any readable text from the document.");
+                }
+
+                analyzeBtn.querySelector('span').innerText = originalText;
+                analyzeBtn.disabled = false;
+            } catch (err) {
+                showError("Failed to extract text: " + err.message);
+                // remove file info and show drop zone again
+                clearFileBtn.click();
+            }
+        }
+
+        // --- Text Extraction Tools ---
+
+        async function extractTextFromPDF(file) {
+            const arrayBuffer = await file.arrayBuffer();
+            const typedArray = new Uint8Array(arrayBuffer);
+            const pdf = await pdfjsLib.getDocument({data: typedArray}).promise;
+            let text = '';
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const textContent = await page.getTextContent();
+                text += textContent.items.map(item => item.str).join(' ') + '\n';
+            }
+            return text;
+        }
+
+        async function extractTextFromDOCX(file) {
+            const arrayBuffer = await file.arrayBuffer();
+            const output = await mammoth.extractRawText({arrayBuffer: arrayBuffer});
+            return output.value;
+        }
+
+        // --- Gemini API Call ---
+
+        analyzeBtn.addEventListener('click', async () => {
+            const apiKey = apiKeyInput.value.trim();
+            const jobDesc = jobDescInput.value.trim();
+
+            if (!apiKey) return showError("Please enter your Gemini API Key.");
+            if (!extractedResumeText) return showError("Please upload a resume first.");
+            if (!jobDesc) return showError("Please paste the target job description.");
+
+            // Save key automatically upon submission
+            localStorage.setItem('gemini_api_key', apiKey);
+
+            errorBox.style.display = 'none';
+            resultCard.style.display = 'none';
+            setLoadingState(true);
+
+            try {
+                const result = await callGeminiAPI(apiKey, extractedResumeText, jobDesc);
+                // Convert Markdown to HTML
+                resultContent.innerHTML = marked.parse(result);
+                resultCard.style.display = 'block';
+                // Scroll into view easily
+                resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } catch (err) {
+                showError("Analysis failed: " + err.message);
+            } finally {
+                setLoadingState(false);
+            }
+        });
+
+        async function callGeminiAPI(apiKey, resumeText, jobDescriptionText) {
+            const prompt = `You are an expert ATS (Applicant Tracking System) and senior technical recruiter.
+Analyze the following candidate resume against the provided job description. 
+
+Provide a detailed analysis structuring your output with these exact headings:
+# Overall Match Score
+[Provide a clear percentage score (e.g., 85%) highlighting how well the candidate matches]
+
+# 📋 Executive Summary
+[Write 2-3 concise sentences summarizing the candidate's fit for the role]
+
+# ✅ Matching Skills & Requirements
+[List the specific skills and experiences from the applicant's resume that align perfectly with the job]
+
+# ❌ Missing Skills & Gaps
+[List the critical requirements from the job description that appear to be missing or are weak in the resume]
+
+# 💡 Recommendations for Resume Improvement
+[Provide actionable, bullet-pointed recommendations on what the candidate should add, adjust, or rewrite to improve their chances of getting an interview]
+
+Format the exact response beautifully using Markdown.
+
+--- JOB DESCRIPTION ---
+${jobDescriptionText}
+
+--- RESUME TEXT ---
+${resumeText}`;
+
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+            
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    contents: [{
+                        parts: [{ text: prompt }]
+                    }],
+                    generationConfig: {
+                        temperature: 0.1, // Low temp for more factual ATS behavior
+                        maxOutputTokens: 2048,
+                    }
+                })
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json().catch(() => ({}));
+                let errorMessage = "API error " + response.status;
+                if (errorData.error && errorData.error.message) {
+                    errorMessage = errorData.error.message;
+                }
+                throw new Error(errorMessage);
+            }
+
+            const data = await response.json();
+            
+            if (data.candidates && data.candidates.length > 0 && data.candidates[0].content) {
+                return data.candidates[0].content.parts[0].text;
+            } else {
+                throw new Error("Unexpected response format from AI. Please try again.");
+            }
+        }
+
+        function setLoadingState(isLoading) {
+            analyzeBtn.disabled = isLoading;
+            analyzeBtn.querySelector('span').innerText = isLoading ? 'Analyzing Resume...' : 'Analyze Resume against Job Description';
+            spinner.style.display = isLoading ? 'block' : 'none';
+        }
+
+        function showError(msg) {
+            errorBox.textContent = msg;
+            errorBox.style.display = 'block';
+            console.error(msg);
+        }
+    </script>
+</body>
+</html>
